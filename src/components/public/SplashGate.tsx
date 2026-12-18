@@ -131,7 +131,7 @@ export default function SplashGate({
             transition={{ duration: 0.8, delay: 0.65 }}
             className="mt-4 max-w-xs text-[11px] leading-relaxed text-slate-400"
           >
-            Tapping Enter requests camera &amp; microphone permission to record and save your reaction video.
+
           </motion.p>
         )}
 
