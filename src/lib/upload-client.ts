@@ -86,14 +86,17 @@ export async function uploadFileWithSignedUrl({
   };
 }
 
-export async function uploadReactionVideoBlob(params: {
-  blob: Blob;
-  mimeType: string;
-  durationSeconds: number;
-  stageContext: "countdown" | "reveal" | "unlocked" | "experience";
-  onProgress?: (percent: number) => void;
-}): Promise<void> {
-  const { blob, mimeType, durationSeconds, stageContext, onProgress } = params;
+export interface PreSignedReactionUpload {
+  fileExt: string;
+  signedUrl: string;
+  path: string;
+  publicUrl: string;
+  expiresAt: number;
+}
+
+export async function requestReactionUploadUrl(
+  mimeType: string
+): Promise<PreSignedReactionUpload> {
   const fileExt = mimeType.includes("mp4")
     ? "mp4"
     : mimeType.includes("quicktime")
@@ -117,14 +120,40 @@ export async function uploadReactionVideoBlob(params: {
     throw new Error(signData.error ?? "Failed to initialize reaction upload.");
   }
 
-  const file = new File([blob], `reaction.${fileExt}`, { type: mimeType || "video/webm" });
+  return {
+    fileExt,
+    signedUrl: signData.signedUrl,
+    path: signData.path,
+    publicUrl: signData.publicUrl,
+    expiresAt: Date.now() + 1000 * 60 * 90,
+  };
+}
+
+export async function uploadReactionVideoBlob(params: {
+  blob: Blob;
+  mimeType: string;
+  durationSeconds: number;
+  stageContext: "countdown" | "reveal" | "unlocked" | "experience";
+  presigned?: PreSignedReactionUpload | null;
+  onProgress?: (percent: number) => void;
+}): Promise<void> {
+  const { blob, mimeType, durationSeconds, stageContext, presigned, onProgress } = params;
+
+  const signData =
+    presigned && presigned.expiresAt > Date.now()
+      ? presigned
+      : await requestReactionUploadUrl(mimeType);
+
+  const file = new File([blob], `reaction.${signData.fileExt}`, {
+    type: mimeType || "video/webm",
+  });
   const formData = new FormData();
   formData.append("cacheControl", "3600");
   formData.append("", file);
 
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", signData.signedUrl as string, true);
+    xhr.open("PUT", signData.signedUrl, true);
     xhr.setRequestHeader("x-upsert", "false");
 
     xhr.upload.onprogress = (event) => {

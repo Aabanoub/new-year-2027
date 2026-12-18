@@ -5,7 +5,11 @@ import { Check, Eye, Loader2, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAudioCoordinator } from "@/context/AudioContext";
 import type { PublicConfigResponse } from "@/lib/types";
-import { uploadReactionVideoBlob } from "@/lib/upload-client";
+import {
+  requestReactionUploadUrl,
+  uploadReactionVideoBlob,
+  type PreSignedReactionUpload,
+} from "@/lib/upload-client";
 import AmbientStarfield from "./AmbientStarfield";
 import CountdownLock from "./CountdownLock";
 import EnvelopeLetter from "./EnvelopeLetter";
@@ -59,7 +63,10 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
   const mimeTypeRef = useRef<string>("video/webm");
   const elapsedRef = useRef<number>(0);
   const manualStopRef = useRef<boolean>(false);
+  const segmentSavingRef = useRef<boolean>(false);
   const stageRef = useRef<ExperienceStage>("splash");
+  const reactionStatusRef = useRef<ReactionStatus>("idle");
+  const prefetchedUploadRef = useRef<PreSignedReactionUpload | null>(null);
   const lastFailedBlobRef = useRef<{
     chunks: BlobPart[];
     mimeType: string;
@@ -69,6 +76,10 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
   useEffect(() => {
     stageRef.current = stage;
   }, [stage]);
+
+  useEffect(() => {
+    reactionStatusRef.current = reactionStatus;
+  }, [reactionStatus]);
 
   useEffect(() => {
     setBgMusicUrl(config.bgMusicUrl);
@@ -88,22 +99,15 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     }
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-      }
-      manualStopRef.current = true;
-      if (recorderRef.current && recorderRef.current.state === "recording") {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // Ignore unmount stop error
-        }
-      }
-      stopStreamTracks();
-    };
-  }, [stopStreamTracks]);
+  const prefetchUploadTarget = useCallback((mimeType: string) => {
+    void requestReactionUploadUrl(mimeType)
+      .then((res) => {
+        prefetchedUploadRef.current = res;
+      })
+      .catch(() => {
+        prefetchedUploadRef.current = null;
+      });
+  }, []);
 
   const refreshPublicConfig = useCallback(async (): Promise<PublicConfigResponse | null> => {
     try {
@@ -118,23 +122,38 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
   }, []);
 
   const uploadRecordedChunks = useCallback(
-    async (chunks: BlobPart[], mimeType: string, durationSec: number) => {
+    async (
+      chunks: BlobPart[],
+      mimeType: string,
+      durationSec: number,
+      options: { background?: boolean } = {}
+    ) => {
+      const { background = false } = options;
       if (chunks.length === 0) {
-        setReactionStatus("error");
-        setReactionError("No video data captured.");
+        if (!background) {
+          setReactionStatus("error");
+          setReactionError("No video data captured.");
+        }
         return;
       }
 
       const blob = new Blob(chunks, { type: mimeType || "video/webm" });
       if (blob.size < 1024) {
-        setReactionStatus("error");
-        setReactionError("Recording was too short.");
+        if (!background) {
+          setReactionStatus("error");
+          setReactionError("Recording was too short.");
+        }
         return;
       }
 
-      setReactionStatus("uploading");
-      setUploadProgress(2);
-      setReactionError(null);
+      const presigned = prefetchedUploadRef.current;
+      prefetchedUploadRef.current = null;
+
+      if (!background) {
+        setReactionStatus("uploading");
+        setUploadProgress(2);
+        setReactionError(null);
+      }
 
       try {
         const currentStage = stageRef.current;
@@ -148,18 +167,175 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
           mimeType: mimeType || blob.type || "video/webm",
           durationSeconds: durationSec,
           stageContext,
-          onProgress: setUploadProgress,
+          presigned,
+          onProgress: background ? undefined : setUploadProgress,
         });
 
         lastFailedBlobRef.current = null;
-        setReactionStatus("saved");
+        if (!background) {
+          setReactionStatus("saved");
+        }
       } catch (err) {
-        lastFailedBlobRef.current = { chunks, mimeType, durationSec };
-        setReactionStatus("error");
-        setReactionError(err instanceof Error ? err.message : "Could not save.");
+        if (!background) {
+          lastFailedBlobRef.current = { chunks, mimeType, durationSec };
+          setReactionStatus("error");
+          setReactionError(err instanceof Error ? err.message : "Could not save.");
+        }
       }
     },
     []
+  );
+
+  const stopRecorderAndCollect = useCallback(async () => {
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state !== "recording") {
+      return null;
+    }
+
+    const durationSec = elapsedRef.current;
+    await new Promise<void>((resolve) => {
+      const prevOnStop = recorder.onstop;
+      recorder.onstop = (ev) => {
+        if (typeof prevOnStop === "function") {
+          prevOnStop.call(recorder, ev);
+        }
+        resolve();
+      };
+      try {
+        recorder.stop();
+      } catch {
+        resolve();
+      }
+    });
+
+    const finalMime = recorder.mimeType || mimeTypeRef.current || "video/webm";
+    const finalChunks = [...chunksRef.current];
+    chunksRef.current = [];
+    elapsedRef.current = 0;
+
+    return { chunks: finalChunks, mimeType: finalMime, durationSec };
+  }, []);
+
+  const attachRecorderToStream = useCallback(
+    async (stream: MediaStream): Promise<boolean> => {
+      const videoTrack = stream.getVideoTracks()[0];
+      if (!videoTrack || videoTrack.readyState !== "live") {
+        return false;
+      }
+
+      chunksRef.current = [];
+      elapsedRef.current = 0;
+      segmentSavingRef.current = false;
+
+      const preferredMime = selectSupportedMimeType();
+      let recorder: MediaRecorder;
+      try {
+        recorder = preferredMime
+          ? new MediaRecorder(stream, {
+              mimeType: preferredMime,
+              videoBitsPerSecond: 750_000,
+              audioBitsPerSecond: 64_000,
+            })
+          : new MediaRecorder(stream, {
+              videoBitsPerSecond: 750_000,
+              audioBitsPerSecond: 64_000,
+            });
+      } catch {
+        try {
+          recorder = preferredMime
+            ? new MediaRecorder(stream, { mimeType: preferredMime })
+            : new MediaRecorder(stream);
+        } catch {
+          return false;
+        }
+      }
+
+      mimeTypeRef.current = recorder.mimeType || preferredMime || "video/webm";
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        if (!manualStopRef.current && !segmentSavingRef.current) {
+          stopStreamTracks();
+          setReactionStatus("idle");
+          setCameraError(
+            "Camera access was interrupted. Please allow camera access and tap Enter again."
+          );
+          setStage("splash");
+        }
+      };
+
+      videoTrack.onended = () => {
+        if (manualStopRef.current || segmentSavingRef.current) return;
+        const capturedChunks = [...chunksRef.current];
+        const capturedMime = mimeTypeRef.current;
+        const capturedSeconds = elapsedRef.current;
+        chunksRef.current = [];
+
+        if (recorder.state === "recording") {
+          try {
+            recorder.stop();
+          } catch {
+            // Ignore
+          }
+        }
+        stopStreamTracks();
+        setReactionStatus("idle");
+        setCameraError(
+          "Camera was stopped or disconnected. Please allow camera access and tap Enter to continue."
+        );
+        setStage("splash");
+
+        if (capturedChunks.length > 0 && capturedSeconds >= 1) {
+          void uploadRecordedChunks(capturedChunks, capturedMime, capturedSeconds, {
+            background: true,
+          });
+        }
+      };
+
+      const started = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+
+        recorder.onstart = () => finish(true);
+        try {
+          recorder.start(1000);
+          if (recorder.state === "recording") {
+            finish(true);
+          }
+          window.setTimeout(() => {
+            finish(recorder.state === "recording");
+          }, 1200);
+        } catch {
+          finish(false);
+        }
+      });
+
+      if (!started || videoTrack.readyState !== "live") {
+        return false;
+      }
+
+      if (timerIntervalRef.current !== null) {
+        window.clearInterval(timerIntervalRef.current);
+      }
+      setReactionStatus("recording");
+      timerIntervalRef.current = window.setInterval(() => {
+        elapsedRef.current += 1;
+      }, 1000);
+
+      prefetchUploadTarget(mimeTypeRef.current);
+      return true;
+    },
+    [prefetchUploadTarget, stopStreamTracks, uploadRecordedChunks]
   );
 
   const startSelfieCameraRecording = useCallback(async (): Promise<boolean> => {
@@ -179,9 +355,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     }
 
     stopStreamTracks();
-    chunksRef.current = [];
     manualStopRef.current = false;
-    elapsedRef.current = 0;
 
     let stream: MediaStream;
     try {
@@ -215,118 +389,122 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       return false;
     }
 
-    const videoTrack = stream.getVideoTracks()[0];
-    if (!videoTrack || videoTrack.readyState !== "live") {
-      for (const t of stream.getTracks()) t.stop();
-      setCameraError("Camera did not become active. Please try again.");
-      return false;
-    }
-
-    const preferredMime = selectSupportedMimeType();
-    let recorder: MediaRecorder;
-    try {
-      recorder = preferredMime
-        ? new MediaRecorder(stream, {
-            mimeType: preferredMime,
-            videoBitsPerSecond: 750_000,
-            audioBitsPerSecond: 64_000,
-          })
-        : new MediaRecorder(stream, {
-            videoBitsPerSecond: 750_000,
-            audioBitsPerSecond: 64_000,
-          });
-    } catch {
-      try {
-        recorder = preferredMime
-          ? new MediaRecorder(stream, { mimeType: preferredMime })
-          : new MediaRecorder(stream);
-      } catch {
-        for (const t of stream.getTracks()) t.stop();
-        setCameraError("This browser could not initialize video recording.");
-        return false;
-      }
-    }
-
-    mimeTypeRef.current = recorder.mimeType || preferredMime || "video/webm";
     streamRef.current = stream;
-    recorderRef.current = recorder;
-
-    recorder.ondataavailable = (event: BlobEvent) => {
-      if (event.data && event.data.size > 0) {
-        chunksRef.current.push(event.data);
-      }
-    };
-
-    recorder.onerror = () => {
-      if (!manualStopRef.current) {
-        stopStreamTracks();
-        setReactionStatus("idle");
-        setCameraError("Camera access was interrupted. Please allow camera access and tap Enter again.");
-        setStage("splash");
-      }
-    };
-
-    videoTrack.onended = () => {
-      if (manualStopRef.current) return;
-      const capturedChunks = [...chunksRef.current];
-      const capturedMime = mimeTypeRef.current;
-      const capturedSeconds = elapsedRef.current;
-
-      if (recorder.state === "recording") {
-        try {
-          recorder.stop();
-        } catch {
-          // Ignore
-        }
-      }
-      stopStreamTracks();
-      setReactionStatus("idle");
-      setCameraError(
-        "Camera was stopped or disconnected. Please allow camera access and tap Enter to continue."
-      );
-      setStage("splash");
-
-      if (capturedChunks.length > 0 && capturedSeconds >= 2) {
-        void uploadRecordedChunks(capturedChunks, capturedMime, capturedSeconds);
-      }
-    };
-
-    const started = await new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        resolve(ok);
-      };
-
-      recorder.onstart = () => finish(true);
-      try {
-        recorder.start(1000);
-        if (recorder.state === "recording") {
-          finish(true);
-        }
-        window.setTimeout(() => {
-          finish(recorder.state === "recording");
-        }, 1200);
-      } catch {
-        finish(false);
-      }
-    });
-
-    if (!started || videoTrack.readyState !== "live") {
+    const attached = await attachRecorderToStream(stream);
+    if (!attached) {
       manualStopRef.current = true;
       stopStreamTracks();
       setCameraError("Camera failed to start. Please allow camera access and retry.");
       return false;
     }
 
-    setReactionStatus("recording");
-    timerIntervalRef.current = window.setInterval(() => {
-      elapsedRef.current += 1;
-    }, 1000);
-
     return true;
-  }, [stopStreamTracks, uploadRecordedChunks]);
+  }, [attachRecorderToStream, stopStreamTracks]);
+
+  // Auto-save recording segment whenever user hides tab, switches app, or locks screen
+  useEffect(() => {
+    const autoSaveHiddenClip = async () => {
+      if (
+        manualStopRef.current ||
+        segmentSavingRef.current ||
+        stageRef.current === "splash" ||
+        reactionStatusRef.current !== "recording"
+      ) {
+        return;
+      }
+
+      const recorder = recorderRef.current;
+      if (!recorder || recorder.state !== "recording") return;
+
+      segmentSavingRef.current = true;
+      if (timerIntervalRef.current !== null) {
+        window.clearInterval(timerIntervalRef.current);
+        timerIntervalRef.current = null;
+      }
+
+      const captured = await stopRecorderAndCollect();
+      if (captured && captured.chunks.length > 0 && captured.durationSec >= 1) {
+        await uploadRecordedChunks(
+          captured.chunks,
+          captured.mimeType,
+          captured.durationSec,
+          { background: true }
+        );
+      }
+    };
+
+    const resumeIfStillLive = async () => {
+      if (
+        manualStopRef.current ||
+        stageRef.current === "splash" ||
+        reactionStatusRef.current === "saved"
+      ) {
+        return;
+      }
+
+      const stream = streamRef.current;
+      const vt = stream?.getVideoTracks()[0];
+      if (stream && vt && vt.readyState === "live") {
+        if (!recorderRef.current || recorderRef.current.state === "inactive") {
+          const ok = await attachRecorderToStream(stream);
+          if (!ok) {
+            stopStreamTracks();
+            setReactionStatus("idle");
+            setCameraError("Camera paused while away. Tap Enter to resume.");
+            setStage("splash");
+          }
+        }
+      } else if (config.reactionRequired) {
+        stopStreamTracks();
+        setReactionStatus("idle");
+        setCameraError("Camera paused while away. Tap Enter to resume.");
+        setStage("splash");
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        void autoSaveHiddenClip();
+      } else if (document.visibilityState === "visible") {
+        void resumeIfStillLive();
+      }
+    };
+
+    const onPageHide = () => {
+      void autoSaveHiddenClip();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [
+    attachRecorderToStream,
+    config.reactionRequired,
+    stopRecorderAndCollect,
+    stopStreamTracks,
+    uploadRecordedChunks,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+      }
+      manualStopRef.current = true;
+      if (recorderRef.current && recorderRef.current.state === "recording") {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // Ignore unmount stop error
+        }
+      }
+      stopStreamTracks();
+    };
+  }, [stopStreamTracks]);
 
   const handleFinishAndSaveReaction = useCallback(async () => {
     const recorder = recorderRef.current;
@@ -336,30 +514,16 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     }
 
     manualStopRef.current = true;
-    const durationSec = elapsedRef.current;
-
-    await new Promise<void>((resolve) => {
-      const prevOnStop = recorder.onstop;
-      recorder.onstop = (ev) => {
-        if (typeof prevOnStop === "function") {
-          prevOnStop.call(recorder, ev);
-        }
-        resolve();
-      };
-      try {
-        recorder.stop();
-      } catch {
-        resolve();
-      }
-    });
-
-    const finalMime = recorder.mimeType || mimeTypeRef.current || "video/webm";
-    const finalChunks = [...chunksRef.current];
-    chunksRef.current = [];
+    const captured = await stopRecorderAndCollect();
     stopStreamTracks();
 
-    await uploadRecordedChunks(finalChunks, finalMime, durationSec);
-  }, [stopStreamTracks, uploadRecordedChunks]);
+    if (!captured) {
+      setReactionStatus("saved");
+      return;
+    }
+
+    await uploadRecordedChunks(captured.chunks, captured.mimeType, captured.durationSec);
+  }, [stopRecorderAndCollect, stopStreamTracks, uploadRecordedChunks]);
 
   const handleEnterSplash = async () => {
     const latest = await refreshPublicConfig();
