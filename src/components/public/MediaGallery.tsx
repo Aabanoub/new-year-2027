@@ -14,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAudioCoordinator } from "@/context/AudioContext";
 import type { PublicGalleryItem } from "@/lib/types";
 
 interface MediaGalleryProps {
@@ -32,8 +31,6 @@ export default function MediaGallery({
   items,
   previewUnlocked = false,
 }: MediaGalleryProps) {
-  const { beginVideoPlayback, endVideoPlayback } = useAudioCoordinator();
-
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [coverIndex, setCoverIndex] = useState(0);
   const [slideProgress, setSlideProgress] = useState(0);
@@ -76,25 +73,23 @@ export default function MediaGallery({
     if (videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
     }
-    endVideoPlayback();
     setActiveIndex(null);
     setIsPaused(false);
     setIsHolding(false);
     resetSlideState();
-  }, [endVideoPlayback, resetSlideState]);
+  }, [resetSlideState]);
 
   const jumpToSlide = useCallback(
     (index: number) => {
       if (videoRef.current && !videoRef.current.paused) {
         videoRef.current.pause();
       }
-      endVideoPlayback();
       resetSlideState();
       setIsPaused(false);
       setIsHolding(false);
       setActiveIndex(index);
     },
-    [endVideoPlayback, resetSlideState]
+    [resetSlideState]
   );
 
   const showPrev = useCallback(() => {
@@ -180,12 +175,6 @@ export default function MediaGallery({
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   }, [isReelOpen, closeReel, showNext, showPrev]);
-
-  useEffect(() => {
-    return () => {
-      endVideoPlayback();
-    };
-  }, [endVideoPlayback]);
 
   if (items.length === 0) {
     if (!previewUnlocked) return null;
@@ -454,12 +443,6 @@ export default function MediaGallery({
                     muted={isVideoMuted}
                     onPlay={() => {
                       setVideoNeedsTap(false);
-                      if (!isVideoMuted) {
-                        beginVideoPlayback(() => {
-                          videoRef.current?.pause();
-                          setIsPaused(true);
-                        });
-                      }
                     }}
                     onTimeUpdate={(e) => {
                       const el = e.currentTarget;
@@ -467,11 +450,7 @@ export default function MediaGallery({
                         setSlideProgress(Math.min(1, el.currentTime / el.duration));
                       }
                     }}
-                    onPause={() => {
-                      endVideoPlayback();
-                    }}
                     onEnded={() => {
-                      endVideoPlayback();
                       showNext();
                     }}
                     className="h-full w-full object-contain"
@@ -526,16 +505,7 @@ export default function MediaGallery({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        const nextMuted = !isVideoMuted;
-                        setIsVideoMuted(nextMuted);
-                        if (nextMuted) {
-                          endVideoPlayback();
-                        } else if (videoRef.current && !videoRef.current.paused) {
-                          beginVideoPlayback(() => {
-                            videoRef.current?.pause();
-                            setIsPaused(true);
-                          });
-                        }
+                        setIsVideoMuted((prev) => !prev);
                       }}
                       aria-label={isVideoMuted ? "Unmute video" : "Mute video"}
                       className="flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-[#070914]/70 text-[#fae5ba] backdrop-blur-md transition hover:border-[#f5d08a]/50"
