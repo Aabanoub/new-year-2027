@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Eye, Heart, RotateCcw, Save, Sparkles } from "lucide-react";
+import { Camera, Clock, Eye, Heart, RotateCcw, Save, Sparkles } from "lucide-react";
 import { useState } from "react";
 import type { SiteConfig } from "@/lib/types";
 
@@ -47,6 +47,9 @@ export default function GeneralTab({ config, onSave }: GeneralTabProps) {
     isoToLocalInput(config.relationship_start_date)
   );
   const [previewUnlocked, setPreviewUnlocked] = useState(config.preview_unlocked);
+  const [reactionRequired, setReactionRequired] = useState(
+    config.reaction_required ?? true
+  );
   const [countdownTitle, setCountdownTitle] = useState(config.countdown_title);
   const [countdownSubtitle, setCountdownSubtitle] = useState(config.countdown_subtitle);
   const [revealTitle, setRevealTitle] = useState(config.reveal_title);
@@ -66,6 +69,12 @@ export default function GeneralTab({ config, onSave }: GeneralTabProps) {
     await onSave({ preview_unlocked: next });
   };
 
+  const handleToggleReactionRequired = async () => {
+    const next = !reactionRequired;
+    setReactionRequired(next);
+    await onSave({ reaction_required: next });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -73,6 +82,7 @@ export default function GeneralTab({ config, onSave }: GeneralTabProps) {
       unlock_at: previewUnlockIso,
       relationship_start_date: previewRelationshipIso,
       preview_unlocked: previewUnlocked,
+      reaction_required: reactionRequired,
       countdown_title: countdownTitle,
       countdown_subtitle: countdownSubtitle,
       reveal_title: revealTitle,
@@ -111,6 +121,40 @@ export default function GeneralTab({ config, onSave }: GeneralTabProps) {
             <span
               className={`inline-block h-5 w-5 rounded-full transition-transform ${
                 previewUnlocked
+                  ? "translate-x-6 bg-[#f5d08a]"
+                  : "translate-x-1 bg-slate-300"
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* Selfie Reaction Camera Gate Toggle */}
+      <div className="glass-card rounded-2xl p-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#fae5ba]">
+              <Camera className="h-4 w-4 text-[#f5d08a]" />
+              <span>Require Front Camera Reaction Gate</span>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-400">
+              Locks the site behind the selfie camera prompt so she must allow &amp; start recording her reaction video before seeing anything. Videos appear in the <strong>Reactions</strong> tab.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={reactionRequired}
+            onClick={() => void handleToggleReactionRequired()}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition ${
+              reactionRequired
+                ? "border-[#f5d08a] bg-[#f5d08a]/30"
+                : "border-white/15 bg-white/10"
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 rounded-full transition-transform ${
+                reactionRequired
                   ? "translate-x-6 bg-[#f5d08a]"
                   : "translate-x-1 bg-slate-300"
               }`}

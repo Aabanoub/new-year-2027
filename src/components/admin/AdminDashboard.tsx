@@ -10,17 +10,24 @@ import {
   Settings,
   Sparkles,
   Star,
+  Video,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import type { GalleryItem, SiteConfig, WishItem } from "@/lib/types";
+import type {
+  GalleryItem,
+  ReactionVideoItem,
+  SiteConfig,
+  WishItem,
+} from "@/lib/types";
 import GalleryTab from "./GalleryTab";
 import GeneralTab from "./GeneralTab";
 import LetterAudioTab from "./LetterAudioTab";
+import ReactionsTab from "./ReactionsTab";
 import ScratchTab from "./ScratchTab";
 import WishesTab from "./WishesTab";
 
-type TabKey = "general" | "letter" | "scratch" | "gallery" | "wishes";
+type TabKey = "general" | "letter" | "scratch" | "gallery" | "wishes" | "reactions";
 
 interface AdminDashboardProps {
   onLogout: () => void;
@@ -34,6 +41,7 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
   const [config, setConfig] = useState<SiteConfig | null>(null);
   const [gallery, setGallery] = useState<GalleryItem[]>([]);
   const [wishes, setWishes] = useState<WishItem[]>([]);
+  const [reactions, setReactions] = useState<ReactionVideoItem[]>([]);
 
   const [toast, setToast] = useState<{
     id: number;
@@ -54,15 +62,21 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
 
     const loadInitial = async () => {
       try {
-        const [cfgRes, galRes, wishRes] = await Promise.all([
+        const [cfgRes, galRes, wishRes, reactRes] = await Promise.all([
           fetch("/api/admin/config", { cache: "no-store" }),
           fetch("/api/admin/gallery", { cache: "no-store" }),
           fetch("/api/admin/wishes", { cache: "no-store" }),
+          fetch("/api/admin/reactions", { cache: "no-store" }),
         ]);
 
         if (!active) return;
 
-        if (cfgRes.status === 401 || galRes.status === 401 || wishRes.status === 401) {
+        if (
+          cfgRes.status === 401 ||
+          galRes.status === 401 ||
+          wishRes.status === 401 ||
+          reactRes.status === 401
+        ) {
           onLogout();
           return;
         }
@@ -79,11 +93,15 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
         const wishJson = wishRes.ok
           ? ((await wishRes.json()) as { wishes: WishItem[] })
           : { wishes: [] };
+        const reactJson = reactRes.ok
+          ? ((await reactRes.json()) as { reactions: ReactionVideoItem[] })
+          : { reactions: [] };
 
         if (!active) return;
         setConfig(cfgJson.config);
         setGallery(galJson.items ?? []);
         setWishes(wishJson.wishes ?? []);
+        setReactions(reactJson.reactions ?? []);
         setLoadError(null);
       } catch (err) {
         if (!active) return;
@@ -147,6 +165,41 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
     }
   };
 
+  const refreshReactions = async () => {
+    const res = await fetch("/api/admin/reactions", { cache: "no-store" });
+    if (res.ok) {
+      const json = (await res.json()) as { reactions: ReactionVideoItem[] };
+      setReactions(json.reactions ?? []);
+    }
+  };
+
+  const handleToggleReactionRead = async (id: string, isRead: boolean) => {
+    const res = await fetch("/api/admin/reactions", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, is_read: isRead }),
+    });
+    if (res.ok) {
+      setReactions((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, is_read: isRead } : r))
+      );
+    } else {
+      notify("error", "Failed to update reaction status.");
+    }
+  };
+
+  const handleDeleteReaction = async (id: string) => {
+    const res = await fetch(`/api/admin/reactions?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setReactions((prev) => prev.filter((r) => r.id !== id));
+      notify("success", "Reaction video deleted.");
+    } else {
+      notify("error", "Failed to delete reaction video.");
+    }
+  };
+
   const handleToggleWishRead = async (id: string, isRead: boolean) => {
     const res = await fetch("/api/admin/wishes", {
       method: "PATCH",
@@ -180,6 +233,7 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
   };
 
   const unreadWishes = wishes.filter((w) => !w.is_read).length;
+  const unreadReactions = reactions.filter((r) => !r.is_read).length;
 
   const tabs: Array<{
     key: TabKey;
@@ -191,6 +245,12 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
     { key: "letter", label: "Letter & Audio", icon: <Mail className="h-3.5 w-3.5" /> },
     { key: "scratch", label: "Scratch Card", icon: <Sparkles className="h-3.5 w-3.5" /> },
     { key: "gallery", label: "Gallery", icon: <Images className="h-3.5 w-3.5" /> },
+    {
+      key: "reactions",
+      label: "Reactions",
+      icon: <Video className="h-3.5 w-3.5" />,
+      badge: unreadReactions > 0 ? unreadReactions : undefined,
+    },
     {
       key: "wishes",
       label: "Wishes",
@@ -309,6 +369,14 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
               items={gallery}
               onRefresh={refreshGallery}
               onNotify={notify}
+            />
+          )}
+          {activeTab === "reactions" && (
+            <ReactionsTab
+              reactions={reactions}
+              onRefresh={refreshReactions}
+              onToggleRead={handleToggleReactionRead}
+              onDelete={handleDeleteReaction}
             />
           )}
           {activeTab === "wishes" && (

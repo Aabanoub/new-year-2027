@@ -23,8 +23,12 @@ CREATE TABLE IF NOT EXISTS public.site_config (
   scratch_reveal_text TEXT NOT NULL DEFAULT 'Add your secret scratch message in /admin ✨',
   scratch_reveal_image_url TEXT,
   scratch_reveal_storage_path TEXT,
+  reaction_required BOOLEAN NOT NULL DEFAULT TRUE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.site_config
+  ADD COLUMN IF NOT EXISTS reaction_required BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- Seed default single row safely
 INSERT INTO public.site_config (id)
@@ -56,15 +60,31 @@ CREATE TABLE IF NOT EXISTS public.wishes (
 CREATE INDEX IF NOT EXISTS idx_wishes_created_at
   ON public.wishes (created_at DESC);
 
--- 4. Enable Row Level Security (RLS)
+-- 4. Selfie Reaction Videos table
+CREATE TABLE IF NOT EXISTS public.reaction_videos (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  media_url TEXT NOT NULL,
+  storage_path TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'video/webm',
+  duration_seconds INTEGER NOT NULL DEFAULT 0 CHECK (duration_seconds >= 0 AND duration_seconds <= 7200),
+  stage_context TEXT NOT NULL DEFAULT 'experience' CHECK (stage_context IN ('countdown', 'reveal', 'unlocked', 'experience')),
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_reaction_videos_created_at
+  ON public.reaction_videos (created_at DESC);
+
+-- 5. Enable Row Level Security (RLS)
 -- All admin writes, storage signing/deletes, and private reads go through Next.js API routes
 -- using SUPABASE_SERVICE_ROLE_KEY (server-only).
 -- Direct anon/authenticated client queries via Supabase Data API are intentionally blocked by RLS
--- (no permissive policies on public.site_config, public.gallery_items, or public.wishes),
--- preventing unauthenticated reads of locked content or wishes.
+-- (no permissive policies on public.site_config, public.gallery_items, public.wishes, or public.reaction_videos),
+-- preventing unauthenticated reads of locked content, wishes, or reaction videos.
 ALTER TABLE public.site_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gallery_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.wishes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.reaction_videos ENABLE ROW LEVEL SECURITY;
 
 -- 5. Storage Buckets (Public-read for fast CDN streaming; uploads use signed URLs from /admin API)
 INSERT INTO storage.buckets (id, name, public)

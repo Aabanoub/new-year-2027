@@ -21,6 +21,7 @@ export const DEFAULT_SITE_CONFIG: Omit<SiteConfig, "id" | "updated_at"> = {
   scratch_reveal_text: "Add your secret scratch message in /admin ✨",
   scratch_reveal_image_url: null,
   scratch_reveal_storage_path: null,
+  reaction_required: true,
 };
 
 export function getFallbackPublicConfig(): PublicConfigResponse {
@@ -31,6 +32,7 @@ export function getFallbackPublicConfig(): PublicConfigResponse {
   return {
     isUnlocked,
     previewUnlocked: false,
+    reactionRequired: DEFAULT_SITE_CONFIG.reaction_required,
     serverNow: now.toISOString(),
     unlockAt: DEFAULT_SITE_CONFIG.unlock_at,
     countdownTitle: DEFAULT_SITE_CONFIG.countdown_title,
@@ -85,6 +87,7 @@ export async function loadPublicConfig(): Promise<PublicConfigResponse> {
       return {
         isUnlocked: false,
         previewUnlocked: false,
+        reactionRequired: Boolean(configRow.reaction_required ?? true),
         serverNow: now.toISOString(),
         unlockAt: configRow.unlock_at,
         countdownTitle: configRow.countdown_title,
@@ -112,6 +115,7 @@ export async function loadPublicConfig(): Promise<PublicConfigResponse> {
     return {
       isUnlocked: true,
       previewUnlocked: Boolean(configRow.preview_unlocked),
+      reactionRequired: Boolean(configRow.reaction_required ?? true),
       serverNow: now.toISOString(),
       unlockAt: configRow.unlock_at,
       countdownTitle: configRow.countdown_title,

@@ -19,6 +19,7 @@ export interface SiteConfig {
   scratch_reveal_text: string;
   scratch_reveal_image_url: string | null;
   scratch_reveal_storage_path: string | null;
+  reaction_required: boolean;
   updated_at: string;
 }
 
@@ -58,6 +59,7 @@ export interface UnlockedContent {
 export interface PublicConfigResponse {
   isUnlocked: boolean;
   previewUnlocked: boolean;
+  reactionRequired: boolean;
   serverNow: string;
   unlockAt: string;
   countdownTitle: string;
@@ -70,6 +72,17 @@ export interface PublicConfigResponse {
 export interface WishItem {
   id: string;
   wish_text: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface ReactionVideoItem {
+  id: string;
+  media_url: string;
+  storage_path: string;
+  mime_type: string;
+  duration_seconds: number;
+  stage_context: "countdown" | "reveal" | "unlocked" | "experience";
   is_read: boolean;
   created_at: string;
 }

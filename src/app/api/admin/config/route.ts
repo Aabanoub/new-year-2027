@@ -122,7 +122,7 @@ export async function PUT(request: Request) {
     }
   }
 
-  const boolFields = ["preview_unlocked", "scratch_enabled"] as const;
+  const boolFields = ["preview_unlocked", "scratch_enabled", "reaction_required"] as const;
   for (const field of boolFields) {
     if (body[field] !== undefined) {
       if (typeof body[field] !== "boolean") {
