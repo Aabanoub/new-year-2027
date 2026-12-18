@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckCircle2, Eye, Loader2, Send, Sparkles, Video } from "lucide-react";
+import { Check, Eye, Loader2, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAudioCoordinator } from "@/context/AudioContext";
 import type { PublicConfigResponse } from "@/lib/types";
@@ -12,7 +12,6 @@ import EnvelopeLetter from "./EnvelopeLetter";
 import MediaGallery from "./MediaGallery";
 import MidnightReveal from "./MidnightReveal";
 import MusicPill from "./MusicPill";
-import ReactionCamPill from "./ReactionCamPill";
 import ReplayFireworks from "./ReplayFireworks";
 import ScratchCard from "./ScratchCard";
 import ShootingStarWish from "./ShootingStarWish";
@@ -49,8 +48,6 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
 
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [reactionStatus, setReactionStatus] = useState<ReactionStatus>("idle");
-  const [reactionStream, setReactionStream] = useState<MediaStream | null>(null);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [reactionError, setReactionError] = useState<string | null>(null);
 
@@ -63,6 +60,11 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
   const elapsedRef = useRef<number>(0);
   const manualStopRef = useRef<boolean>(false);
   const stageRef = useRef<ExperienceStage>("splash");
+  const lastFailedBlobRef = useRef<{
+    chunks: BlobPart[];
+    mimeType: string;
+    durationSec: number;
+  } | null>(null);
 
   useEffect(() => {
     stageRef.current = stage;
@@ -84,7 +86,6 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       }
       streamRef.current = null;
     }
-    setReactionStream(null);
   }, []);
 
   useEffect(() => {
@@ -150,10 +151,12 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
           onProgress: setUploadProgress,
         });
 
+        lastFailedBlobRef.current = null;
         setReactionStatus("saved");
       } catch (err) {
+        lastFailedBlobRef.current = { chunks, mimeType, durationSec };
         setReactionStatus("error");
-        setReactionError(err instanceof Error ? err.message : "Could not upload reaction.");
+        setReactionError(err instanceof Error ? err.message : "Could not save.");
       }
     },
     []
@@ -170,7 +173,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       typeof MediaRecorder === "undefined"
     ) {
       setCameraError(
-        "Your browser does not support camera video recording. Please open this link in Safari or Chrome over HTTPS."
+        "Your browser does not support camera access. Please open this link in Safari or Chrome over HTTPS."
       );
       return false;
     }
@@ -179,7 +182,6 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     chunksRef.current = [];
     manualStopRef.current = false;
     elapsedRef.current = 0;
-    setElapsedSeconds(0);
 
     let stream: MediaStream;
     try {
@@ -199,15 +201,15 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       const name = err instanceof DOMException ? err.name : "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
         setCameraError(
-          "Camera & microphone permission was denied. Please allow front selfie camera access in your browser settings and tap again to unlock."
+          "Camera & microphone access is required in your browser settings before entering. Please allow access and tap Enter again."
         );
       } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
         setCameraError(
-          "No front selfie camera or microphone was detected on this device."
+          "No front camera or microphone was detected on this device."
         );
       } else {
         setCameraError(
-          "Could not start your front camera. Make sure no other app is using the camera and try again."
+          "Could not start the camera. Make sure no other app is using it and try again."
         );
       }
       return false;
@@ -216,7 +218,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     const videoTrack = stream.getVideoTracks()[0];
     if (!videoTrack || videoTrack.readyState !== "live") {
       for (const t of stream.getTracks()) t.stop();
-      setCameraError("Front camera stream did not become active. Please try again.");
+      setCameraError("Camera did not become active. Please try again.");
       return false;
     }
 
@@ -248,7 +250,6 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     mimeTypeRef.current = recorder.mimeType || preferredMime || "video/webm";
     streamRef.current = stream;
     recorderRef.current = recorder;
-    setReactionStream(stream);
 
     recorder.ondataavailable = (event: BlobEvent) => {
       if (event.data && event.data.size > 0) {
@@ -260,12 +261,11 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       if (!manualStopRef.current) {
         stopStreamTracks();
         setReactionStatus("idle");
-        setCameraError("Camera recording interrupted. Re-enable your front camera to continue.");
+        setCameraError("Camera access was interrupted. Please allow camera access and tap Enter again.");
         setStage("splash");
       }
     };
 
-    // If camera is killed/revoked externally mid-experience, re-lock back to gate
     videoTrack.onended = () => {
       if (manualStopRef.current) return;
       const capturedChunks = [...chunksRef.current];
@@ -282,7 +282,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       stopStreamTracks();
       setReactionStatus("idle");
       setCameraError(
-        "Your front camera stopped or was turned off. Enable camera recording again to continue."
+        "Camera was stopped or disconnected. Please allow camera access and tap Enter to continue."
       );
       setStage("splash");
 
@@ -316,14 +316,13 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     if (!started || videoTrack.readyState !== "live") {
       manualStopRef.current = true;
       stopStreamTracks();
-      setCameraError("Camera failed to start recording. Please allow camera access and retry.");
+      setCameraError("Camera failed to start. Please allow camera access and retry.");
       return false;
     }
 
     setReactionStatus("recording");
     timerIntervalRef.current = window.setInterval(() => {
       elapsedRef.current += 1;
-      setElapsedSeconds(elapsedRef.current);
     }, 1000);
 
     return true;
@@ -331,7 +330,10 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
 
   const handleFinishAndSaveReaction = useCallback(async () => {
     const recorder = recorderRef.current;
-    if (!recorder || recorder.state !== "recording") return;
+    if (!recorder || recorder.state !== "recording") {
+      setReactionStatus("saved");
+      return;
+    }
 
     manualStopRef.current = true;
     const durationSec = elapsedRef.current;
@@ -409,27 +411,13 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     <div className="relative min-h-dvh overflow-x-hidden">
       <AmbientStarfield />
 
-      {stage !== "splash" && (
-        <ReactionCamPill
-          stream={reactionStream}
-          status={reactionStatus}
-          elapsedSeconds={elapsedSeconds}
-          uploadProgress={uploadProgress}
-          errorMessage={reactionError}
-          onFinishAndSave={handleFinishAndSaveReaction}
-          onRestartRecording={async () => {
-            await startSelfieCameraRecording();
-          }}
-        />
-      )}
-
       {stage !== "splash" && <MusicPill />}
 
       {stage !== "splash" && config.previewUnlocked && (
-        <div className="fixed top-4 left-1/2 z-30 -translate-x-1/2 safe-top">
+        <div className="fixed top-4 left-4 z-40 safe-top">
           <span className="glass-pill inline-flex items-center gap-1.5 rounded-full border-[#e8a0bf]/45 px-3 py-1.5 text-[11px] font-semibold text-[#e8a0bf]">
             <Eye className="h-3.5 w-3.5" />
-            <span>Preview</span>
+            <span>Preview Mode</span>
           </span>
         </div>
       )}
@@ -440,6 +428,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
             key="splash"
             hasBgMusic={Boolean(config.bgMusicUrl)}
             reactionRequired={config.reactionRequired}
+            splashImageUrl={config.splashImageUrl}
             cameraError={cameraError}
             onEnter={handleEnterSplash}
           />
@@ -471,7 +460,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8 }}
-            className="relative z-10 mx-auto max-w-lg px-4 pt-24 pb-16 safe-top safe-bottom sm:px-6"
+            className="relative z-10 mx-auto max-w-lg px-4 pt-20 pb-16 safe-top safe-bottom sm:px-6"
           >
             {/* Header Greeting */}
             <header className="mb-8 text-center">
@@ -531,60 +520,68 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
               {/* 6. 2027 Shooting Star Wish Finale */}
               <ShootingStarWish />
 
-              {/* 7. Finish & Send Reaction Video Card */}
-              {reactionStatus !== "idle" && (
-                <section className="glass-card rounded-[1.85rem] p-5 text-center sm:p-6">
-                  <div className="mb-2 inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#f5d08a]">
-                    <Video className="h-4 w-4 text-[#e8a0bf]" />
-                    <span>Your Reaction Video</span>
+              {/* 7. Finished Button */}
+              <div className="flex flex-col items-center gap-2 pt-2">
+                {reactionStatus === "recording" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleFinishAndSaveReaction()}
+                    className="gold-shimmer-btn inline-flex items-center justify-center gap-2 rounded-full px-9 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.97]"
+                  >
+                    <span>Finished ✨</span>
+                  </button>
+                )}
+
+                {reactionStatus === "uploading" && (
+                  <div className="glass-pill inline-flex items-center gap-2 rounded-full px-7 py-3 text-sm font-medium text-[#fae5ba]">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#f5d08a]" />
+                    <span className="tabular-nums">Saving ({uploadProgress}%)...</span>
                   </div>
+                )}
 
-                  {reactionStatus === "recording" && (
-                    <>
-                      <p className="text-xs leading-relaxed text-slate-300/85">
-                        Your selfie camera is recording your reaction. When you are done exploring, tap below to send the video straight to your partner!
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void handleFinishAndSaveReaction()}
-                        className="gold-shimmer-btn mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full px-6 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.98]"
-                      >
-                        <Send className="h-4 w-4 text-[#f5d08a]" />
-                        <span>Finish &amp; Send Reaction Video ✨</span>
-                      </button>
-                    </>
-                  )}
+                {reactionStatus === "saved" && (
+                  <div className="glass-pill inline-flex items-center gap-2 rounded-full border-[#f5d08a]/50 px-7 py-3 text-sm font-semibold text-[#fae5ba]">
+                    <Check className="h-4 w-4 text-[#f5d08a]" />
+                    <span>Finished ✓</span>
+                  </div>
+                )}
 
-                  {reactionStatus === "uploading" && (
-                    <div className="mt-2 flex flex-col items-center gap-2 py-2 text-xs text-[#fae5ba]">
-                      <Loader2 className="h-5 w-5 animate-spin text-[#f5d08a]" />
-                      <span className="tabular-nums">
-                        Sending your reaction video ({uploadProgress}%)...
-                      </span>
-                    </div>
-                  )}
+                {reactionStatus === "error" && (
+                  <div className="flex flex-col items-center gap-2">
+                    <p className="text-xs text-rose-300">
+                      {reactionError ?? "Could not save."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const failed = lastFailedBlobRef.current;
+                        if (failed) {
+                          void uploadRecordedChunks(
+                            failed.chunks,
+                            failed.mimeType,
+                            failed.durationSec
+                          );
+                        } else {
+                          setReactionStatus("saved");
+                        }
+                      }}
+                      className="gold-shimmer-btn rounded-full px-7 py-2.5 text-xs font-semibold text-[#fff6e3]"
+                    >
+                      Retry Save ✨
+                    </button>
+                  </div>
+                )}
 
-                  {reactionStatus === "saved" && (
-                    <div className="mt-2 flex flex-col items-center gap-2 py-2 text-xs text-[#fae5ba]">
-                      <CheckCircle2 className="h-6 w-6 text-[#f5d08a]" />
-                      <span>Your reaction video has been sent and saved ✨</span>
-                    </div>
-                  )}
-
-                  {reactionStatus === "error" && (
-                    <div className="mt-2 space-y-2 text-xs text-rose-200">
-                      <p>{reactionError ?? "Could not upload reaction video."}</p>
-                      <button
-                        type="button"
-                        onClick={() => void startSelfieCameraRecording()}
-                        className="rounded-full border border-[#f5d08a]/35 bg-[#f5d08a]/15 px-4 py-2 text-xs font-semibold text-[#fae5ba]"
-                      >
-                        Record New Clip
-                      </button>
-                    </div>
-                  )}
-                </section>
-              )}
+                {reactionStatus === "idle" && (
+                  <button
+                    type="button"
+                    onClick={() => setReactionStatus("saved")}
+                    className="gold-shimmer-btn inline-flex items-center justify-center gap-2 rounded-full px-9 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.97]"
+                  >
+                    <span>Finished ✨</span>
+                  </button>
+                )}
+              </div>
 
               {/* 8. Replay Fireworks */}
               <ReplayFireworks />

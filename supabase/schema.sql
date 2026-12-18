@@ -23,11 +23,15 @@ CREATE TABLE IF NOT EXISTS public.site_config (
   scratch_reveal_text TEXT NOT NULL DEFAULT 'Add your secret scratch message in /admin ✨',
   scratch_reveal_image_url TEXT,
   scratch_reveal_storage_path TEXT,
+  splash_image_url TEXT,
+  splash_image_storage_path TEXT,
   reaction_required BOOLEAN NOT NULL DEFAULT TRUE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE public.site_config
+  ADD COLUMN IF NOT EXISTS splash_image_url TEXT,
+  ADD COLUMN IF NOT EXISTS splash_image_storage_path TEXT,
   ADD COLUMN IF NOT EXISTS reaction_required BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- Seed default single row safely

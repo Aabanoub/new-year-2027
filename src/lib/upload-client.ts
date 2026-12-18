@@ -7,7 +7,7 @@ export interface SignedUploadResult {
 interface UploadOptions {
   bucket: "audio" | "gallery";
   file: File;
-  folder?: "bg" | "voice" | "scratch";
+  folder?: "bg" | "voice" | "scratch" | "splash";
   onProgress?: (percent: number) => void;
 }
 

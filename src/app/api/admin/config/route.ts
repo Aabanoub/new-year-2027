@@ -139,6 +139,8 @@ export async function PUT(request: Request) {
     "voice_note_storage_path",
     "scratch_reveal_image_url",
     "scratch_reveal_storage_path",
+    "splash_image_url",
+    "splash_image_storage_path",
   ] as const;
 
   for (const field of nullableMediaFields) {

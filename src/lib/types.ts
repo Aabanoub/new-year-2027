@@ -19,6 +19,8 @@ export interface SiteConfig {
   scratch_reveal_text: string;
   scratch_reveal_image_url: string | null;
   scratch_reveal_storage_path: string | null;
+  splash_image_url: string | null;
+  splash_image_storage_path: string | null;
   reaction_required: boolean;
   updated_at: string;
 }
@@ -60,6 +62,7 @@ export interface PublicConfigResponse {
   isUnlocked: boolean;
   previewUnlocked: boolean;
   reactionRequired: boolean;
+  splashImageUrl: string | null;
   serverNow: string;
   unlockAt: string;
   countdownTitle: string;

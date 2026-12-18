@@ -346,6 +346,7 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
               key={config.updated_at}
               config={config}
               onSave={handleSaveConfig}
+              onNotify={notify}
             />
           )}
           {activeTab === "letter" && (

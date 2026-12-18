@@ -62,8 +62,8 @@ export async function POST(request: Request) {
   }
 
   const prefix =
-    bucket === "gallery" && folder === "scratch"
-      ? "scratch/"
+    bucket === "gallery" && (folder === "scratch" || folder === "splash")
+      ? `${folder}/`
       : bucket === "audio" && (folder === "bg" || folder === "voice")
         ? `${folder}/`
         : "";
