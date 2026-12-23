@@ -96,7 +96,7 @@ export async function loadPublicConfig(): Promise<PublicConfigResponse> {
         unlockAt: configRow.unlock_at,
         countdownTitle: configRow.countdown_title,
         countdownSubtitle: configRow.countdown_subtitle,
-        bgMusicUrl: configRow.bg_music_url ?? null,
+        bgMusicUrl: null,
         unlockedContent: null,
         configured: true,
       };

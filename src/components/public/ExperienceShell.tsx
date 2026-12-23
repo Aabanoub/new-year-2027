@@ -46,7 +46,12 @@ function selectSupportedMimeType(): string | undefined {
 }
 
 export default function ExperienceShell({ initialConfig }: ExperienceShellProps) {
-  const { setBgMusicUrl, unlockExperienceAudio } = useAudioCoordinator();
+  const {
+    setBgMusicUrl,
+    primeAudioSilently,
+    unlockExperienceAudio,
+    ensureBgMusicPlaying,
+  } = useAudioCoordinator();
   const [config, setConfig] = useState<PublicConfigResponse>(initialConfig);
   const [stage, setStage] = useState<ExperienceStage>("splash");
 
@@ -126,9 +131,12 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       chunks: BlobPart[],
       mimeType: string,
       durationSec: number,
-      options: { background?: boolean } = {}
+      options: {
+        background?: boolean;
+        presignedOverride?: PreSignedReactionUpload | null;
+      } = {}
     ) => {
-      const { background = false } = options;
+      const { background = false, presignedOverride } = options;
       if (chunks.length === 0) {
         if (!background) {
           setReactionStatus("error");
@@ -146,8 +154,11 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
         return;
       }
 
-      const presigned = prefetchedUploadRef.current;
-      prefetchedUploadRef.current = null;
+      const presigned =
+        presignedOverride !== undefined ? presignedOverride : prefetchedUploadRef.current;
+      if (presignedOverride === undefined) {
+        prefetchedUploadRef.current = null;
+      }
 
       if (!background) {
         setReactionStatus("uploading");
@@ -291,10 +302,13 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
         );
         setStage("splash");
 
-        if (capturedChunks.length > 0 && capturedSeconds >= 1) {
-          void uploadRecordedChunks(capturedChunks, capturedMime, capturedSeconds, {
-            background: true,
-          });
+        if (capturedChunks.length > 0) {
+          void uploadRecordedChunks(
+            capturedChunks,
+            capturedMime,
+            Math.max(1, capturedSeconds),
+            { background: true }
+          );
         }
       };
 
@@ -401,6 +415,65 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
     return true;
   }, [attachRecorderToStream, stopStreamTracks]);
 
+  // Rolling periodic auto-save checkpoints (captures Countdown & Unlocked reactions even if closed directly)
+  useEffect(() => {
+    if (stage === "splash" || reactionStatus !== "recording") return;
+
+    const flushCheckpoint = async () => {
+      if (
+        manualStopRef.current ||
+        segmentSavingRef.current ||
+        stageRef.current === "splash" ||
+        reactionStatusRef.current !== "recording"
+      ) {
+        return;
+      }
+
+      const stream = streamRef.current;
+      const vt = stream?.getVideoTracks()[0];
+      const recorder = recorderRef.current;
+      if (!stream || !vt || vt.readyState !== "live" || !recorder || recorder.state !== "recording") {
+        return;
+      }
+
+      segmentSavingRef.current = true;
+      const segmentPresigned = prefetchedUploadRef.current;
+      prefetchedUploadRef.current = null;
+      const captured = await stopRecorderAndCollect();
+
+      // Restart next recording segment immediately if still active
+      if (!manualStopRef.current && vt.readyState === "live" && document.visibilityState === "visible") {
+        await attachRecorderToStream(stream);
+      } else {
+        segmentSavingRef.current = false;
+      }
+
+      if (captured && captured.chunks.length > 0) {
+        void uploadRecordedChunks(
+          captured.chunks,
+          captured.mimeType,
+          Math.max(1, captured.durationSec),
+          { background: true, presignedOverride: segmentPresigned }
+        );
+      }
+    };
+
+    let periodicTimer: number | null = null;
+    const initialTimer = window.setTimeout(() => {
+      void flushCheckpoint();
+      periodicTimer = window.setInterval(() => {
+        void flushCheckpoint();
+      }, 20000);
+    }, 5000);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      if (periodicTimer !== null) {
+        window.clearInterval(periodicTimer);
+      }
+    };
+  }, [attachRecorderToStream, reactionStatus, stage, stopRecorderAndCollect, uploadRecordedChunks]);
+
   // Auto-save recording segment whenever user hides tab, switches app, or locks screen
   useEffect(() => {
     const autoSaveHiddenClip = async () => {
@@ -423,11 +496,11 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       }
 
       const captured = await stopRecorderAndCollect();
-      if (captured && captured.chunks.length > 0 && captured.durationSec >= 1) {
+      if (captured && captured.chunks.length > 0) {
         await uploadRecordedChunks(
           captured.chunks,
           captured.mimeType,
-          captured.durationSec,
+          Math.max(1, captured.durationSec),
           { background: true }
         );
       }
@@ -536,11 +609,11 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
       }
     }
 
-    await unlockExperienceAudio(effective.bgMusicUrl);
-
     if (effective.isUnlocked && effective.unlockedContent) {
+      await unlockExperienceAudio(effective.bgMusicUrl);
       setStage("reveal");
     } else {
+      await primeAudioSilently();
       setStage("countdown");
     }
   };
@@ -548,6 +621,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
   const handleCountdownComplete = useCallback(async () => {
     let latest = await refreshPublicConfig();
     if (latest?.isUnlocked && latest.unlockedContent) {
+      await unlockExperienceAudio(latest.bgMusicUrl);
       setStage("reveal");
       return;
     }
@@ -563,19 +637,90 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
         });
         latest = await refreshPublicConfig();
         if (latest?.isUnlocked && latest.unlockedContent) {
+          await unlockExperienceAudio(latest.bgMusicUrl);
           setStage("reveal");
         }
       }
     }
-  }, [refreshPublicConfig]);
+  }, [refreshPublicConfig, unlockExperienceAudio]);
+
+  const handleRetryFailedUpload = useCallback(async () => {
+    const failed = lastFailedBlobRef.current;
+    if (failed) {
+      await uploadRecordedChunks(
+        failed.chunks,
+        failed.mimeType,
+        failed.durationSec
+      );
+    } else {
+      setReactionStatus("saved");
+    }
+  }, [uploadRecordedChunks]);
 
   const unlocked = config.unlockedContent;
+
+  const renderFinishControls = (showWhenIdle: boolean) => {
+    if (reactionStatus === "idle" && !showWhenIdle) return null;
+
+    return (
+      <div className="flex flex-col items-center gap-2">
+        {reactionStatus === "recording" && (
+          <button
+            type="button"
+            onClick={() => void handleFinishAndSaveReaction()}
+            className="gold-shimmer-btn inline-flex items-center justify-center gap-2 rounded-full px-9 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.97]"
+          >
+            <span>Finished ✨</span>
+          </button>
+        )}
+
+        {reactionStatus === "uploading" && (
+          <div className="glass-pill inline-flex items-center gap-2 rounded-full px-7 py-3 text-sm font-medium text-[#fae5ba]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#f5d08a]" />
+            <span className="tabular-nums">Saving ({uploadProgress}%)...</span>
+          </div>
+        )}
+
+        {reactionStatus === "saved" && (
+          <div className="glass-pill inline-flex items-center gap-2 rounded-full border-[#f5d08a]/50 px-7 py-3 text-sm font-semibold text-[#fae5ba]">
+            <Check className="h-4 w-4 text-[#f5d08a]" />
+            <span>Finished ✓</span>
+          </div>
+        )}
+
+        {reactionStatus === "error" && (
+          <div className="flex flex-col items-center gap-2">
+            <p className="text-xs text-rose-300">
+              {reactionError ?? "Could not save."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleRetryFailedUpload()}
+              className="gold-shimmer-btn rounded-full px-7 py-2.5 text-xs font-semibold text-[#fff6e3]"
+            >
+              Retry Save ✨
+            </button>
+          </div>
+        )}
+
+        {reactionStatus === "idle" && showWhenIdle && (
+          <button
+            type="button"
+            onClick={() => setReactionStatus("saved")}
+            className="gold-shimmer-btn inline-flex items-center justify-center gap-2 rounded-full px-9 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.97]"
+          >
+            <span>Finished ✨</span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="relative min-h-dvh overflow-x-hidden">
       <AmbientStarfield />
 
-      {stage !== "splash" && <MusicPill />}
+      {(stage === "reveal" || stage === "unlocked") && <MusicPill />}
 
       {stage !== "splash" && config.previewUnlocked && (
         <div className="fixed top-4 left-4 z-40 safe-top">
@@ -606,6 +751,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
             title={config.countdownTitle}
             subtitle={config.countdownSubtitle}
             onCountdownComplete={() => void handleCountdownComplete()}
+            footerAction={renderFinishControls(false)}
           />
         )}
 
@@ -614,7 +760,10 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
             key="reveal"
             revealTitle={unlocked.revealTitle}
             revealSubtitle={unlocked.revealSubtitle}
-            onOpenSurprise={() => setStage("unlocked")}
+            onOpenSurprise={() => {
+              void ensureBgMusicPlaying();
+              setStage("unlocked");
+            }}
           />
         )}
 
@@ -685,67 +834,7 @@ export default function ExperienceShell({ initialConfig }: ExperienceShellProps)
               <ShootingStarWish />
 
               {/* 7. Finished Button */}
-              <div className="flex flex-col items-center gap-2 pt-2">
-                {reactionStatus === "recording" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleFinishAndSaveReaction()}
-                    className="gold-shimmer-btn inline-flex items-center justify-center gap-2 rounded-full px-9 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.97]"
-                  >
-                    <span>Finished ✨</span>
-                  </button>
-                )}
-
-                {reactionStatus === "uploading" && (
-                  <div className="glass-pill inline-flex items-center gap-2 rounded-full px-7 py-3 text-sm font-medium text-[#fae5ba]">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#f5d08a]" />
-                    <span className="tabular-nums">Saving ({uploadProgress}%)...</span>
-                  </div>
-                )}
-
-                {reactionStatus === "saved" && (
-                  <div className="glass-pill inline-flex items-center gap-2 rounded-full border-[#f5d08a]/50 px-7 py-3 text-sm font-semibold text-[#fae5ba]">
-                    <Check className="h-4 w-4 text-[#f5d08a]" />
-                    <span>Finished ✓</span>
-                  </div>
-                )}
-
-                {reactionStatus === "error" && (
-                  <div className="flex flex-col items-center gap-2">
-                    <p className="text-xs text-rose-300">
-                      {reactionError ?? "Could not save."}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const failed = lastFailedBlobRef.current;
-                        if (failed) {
-                          void uploadRecordedChunks(
-                            failed.chunks,
-                            failed.mimeType,
-                            failed.durationSec
-                          );
-                        } else {
-                          setReactionStatus("saved");
-                        }
-                      }}
-                      className="gold-shimmer-btn rounded-full px-7 py-2.5 text-xs font-semibold text-[#fff6e3]"
-                    >
-                      Retry Save ✨
-                    </button>
-                  </div>
-                )}
-
-                {reactionStatus === "idle" && (
-                  <button
-                    type="button"
-                    onClick={() => setReactionStatus("saved")}
-                    className="gold-shimmer-btn inline-flex items-center justify-center gap-2 rounded-full px-9 py-3.5 text-sm font-semibold text-[#fff6e3] transition active:scale-[0.97]"
-                  >
-                    <span>Finished ✨</span>
-                  </button>
-                )}
-              </div>
+              <div className="pt-2">{renderFinishControls(true)}</div>
 
               {/* 8. Replay Fireworks */}
               <ReplayFireworks />

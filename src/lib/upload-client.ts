@@ -151,40 +151,55 @@ export async function uploadReactionVideoBlob(params: {
   formData.append("cacheControl", "3600");
   formData.append("", file);
 
-  await new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", signData.signedUrl, true);
-    xhr.setRequestHeader("x-upsert", "false");
+  if (onProgress) {
+    await new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", signData.signedUrl, true);
+      xhr.setRequestHeader("x-upsert", "false");
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onProgress) {
-        const pct = Math.min(99, Math.max(2, Math.round((event.loaded / event.total) * 100)));
-        onProgress(pct);
-      }
-    };
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const pct = Math.min(
+            99,
+            Math.max(2, Math.round((event.loaded / event.total) * 100))
+          );
+          onProgress(pct);
+        }
+      };
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress?.(100);
-        resolve();
-      } else {
-        reject(new Error(`Reaction upload failed (${xhr.status})`));
-      }
-    };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100);
+          resolve();
+        } else {
+          reject(new Error(`Reaction upload failed (${xhr.status})`));
+        }
+      };
 
-    xhr.onerror = () => reject(new Error("Network error while uploading reaction video."));
-    xhr.onabort = () => reject(new Error("Reaction upload was cancelled."));
-    xhr.send(formData);
-  });
+      xhr.onerror = () => reject(new Error("Network error while uploading reaction video."));
+      xhr.onabort = () => reject(new Error("Reaction upload was cancelled."));
+      xhr.send(formData);
+    });
+  } else {
+    const putRes = await fetch(signData.signedUrl, {
+      method: "PUT",
+      headers: { "x-upsert": "false" },
+      body: formData,
+    });
+    if (!putRes.ok) {
+      throw new Error(`Reaction upload failed (${putRes.status})`);
+    }
+  }
 
   const saveRes = await fetch("/api/reactions", {
     method: "POST",
+    keepalive: true,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       media_url: signData.publicUrl,
       storage_path: signData.path,
       mime_type: mimeType || "video/webm",
-      duration_seconds: durationSeconds,
+      duration_seconds: Math.max(1, Math.round(durationSeconds)),
       stage_context: stageContext,
     }),
   });

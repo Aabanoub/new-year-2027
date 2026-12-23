@@ -11,6 +11,7 @@ interface CountdownLockProps {
   title: string;
   subtitle: string;
   onCountdownComplete: () => void;
+  footerAction?: React.ReactNode;
 }
 
 function computeRemainingFromDiff(diffMs: number): CountdownParts {
@@ -34,6 +35,7 @@ export default function CountdownLock({
   title,
   subtitle,
   onCountdownComplete,
+  footerAction,
 }: CountdownLockProps) {
   const targetMs = useMemo(() => Date.parse(unlockAt), [unlockAt]);
   const initialServerMs = useMemo(() => Date.parse(serverNow), [serverNow]);
@@ -160,6 +162,8 @@ export default function CountdownLock({
             <Sparkles className="h-3.5 w-3.5 text-[#f5d08a]/80" />
             <span>Unlocks {formattedUnlockDate} (Cairo Time)</span>
           </div>
+
+          {footerAction && <div className="mt-6 flex justify-center">{footerAction}</div>}
         </div>
       </div>
     </motion.main>

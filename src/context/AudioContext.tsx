@@ -18,7 +18,9 @@ interface AudioContextValue {
   isUserMuted: boolean;
   foregroundKind: ForegroundKind;
   setBgMusicUrl: (url: string | null) => void;
+  primeAudioSilently: () => Promise<void>;
   unlockExperienceAudio: (initialUrl?: string | null) => Promise<void>;
+  ensureBgMusicPlaying: () => Promise<void>;
   toggleBgMusic: () => Promise<void>;
   beginVoiceNote: (pauseSelf?: () => void) => void;
   endVoiceNote: () => void;
@@ -30,6 +32,8 @@ const AudioCoordinatorContext = createContext<AudioContextValue | null>(null);
 
 const TARGET_BG_VOLUME = 0.45;
 const FADE_DURATION_MS = 650;
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 export function AudioProvider({ children }: { children: React.ReactNode }) {
   const [hasEntered, setHasEntered] = useState(false);
@@ -187,6 +191,37 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     [cancelActiveFade, fadeInAndPlayBg]
   );
 
+  const primeAudioSilently = useCallback(async () => {
+    hasEnteredRef.current = true;
+    setHasEntered(true);
+
+    if (typeof window === "undefined") return;
+    if (!bgAudioRef.current) {
+      const audio = new Audio();
+      audio.loop = true;
+      audio.preload = "auto";
+      audio.volume = TARGET_BG_VOLUME;
+      bgAudioRef.current = audio;
+    }
+
+    const audio = bgAudioRef.current;
+    if (audio.dataset.sourceUrl) return;
+
+    try {
+      audio.muted = true;
+      audio.src = SILENT_WAV_DATA_URI;
+      await audio.play();
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore silent unlock rejections
+    } finally {
+      audio.muted = false;
+      audio.removeAttribute("src");
+      delete audio.dataset.sourceUrl;
+    }
+  }, []);
+
   const unlockExperienceAudio = useCallback(
     async (initialUrl?: string | null) => {
       hasEnteredRef.current = true;
@@ -204,6 +239,18 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     },
     [fadeInAndPlayBg]
   );
+
+  const ensureBgMusicPlaying = useCallback(async () => {
+    const audio = bgAudioRef.current;
+    if (
+      bgUrlRef.current &&
+      !isUserMutedRef.current &&
+      foregroundKindRef.current === "none" &&
+      (!audio || audio.paused)
+    ) {
+      await fadeInAndPlayBg(bgUrlRef.current);
+    }
+  }, [fadeInAndPlayBg]);
 
   const toggleBgMusic = useCallback(async () => {
     if (!bgUrlRef.current) return;
@@ -300,7 +347,9 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         isUserMuted,
         foregroundKind,
         setBgMusicUrl,
+        primeAudioSilently,
         unlockExperienceAudio,
+        ensureBgMusicPlaying,
         toggleBgMusic,
         beginVoiceNote,
         endVoiceNote,
